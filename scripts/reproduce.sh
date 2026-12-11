@@ -52,7 +52,8 @@ with urllib.request.urlopen(req, timeout=10) as r:
     print(json.dumps({"status": r.status, "body": json.loads(r.read())}))
 PY
 docker compose exec -T db pg_dumpall -U postgres --data-only > "$TMP_DIR/dump.sql"
-outpatients="$(docker compose exec -T db psql -U postgres -d lab_nursecall -t -A -c "SELECT count(*) FROM nc_patients WHERE admission_status <> 'inpatient';")"
+# 列の形が違う構成（修正済みなど）では問い合わせ自体が失敗するので、ここでは止めずに下の判定で落とす
+outpatients="$(docker compose exec -T db psql -U postgres -d lab_nursecall -t -A -c "SELECT count(*) FROM nc_patients WHERE admission_status <> 'inpatient';" 2>/dev/null || echo "query_failed")"
 
 python3 - "$TMP_DIR/upd.json" "$TMP_DIR/dump.sql" "$MARK" "$outpatients" <<'PY'
 import json, pathlib, sys
