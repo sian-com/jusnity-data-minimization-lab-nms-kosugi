@@ -1,0 +1,61 @@
+name: jusnity-lab-d67-main
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lab_nursecall
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: demo_pg_root_pass_change_me
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_nursecall"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  nursecall:
+    build: ./app
+    command: ["uvicorn", "nursecall:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: postgresql://nc_app:nc_app_demo_pass@db:5432/lab_nursecall
+      LAB_SYNC_KEY: demo_sync_key_change_me
+      # 問題（管理ログイン）：指定が無ければ推測しやすい既定値
+      LAB_MAINT_PASSWORD: ${LAB_MAINT_PASSWORD:-admin}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  registry:
+    build: ./app
+    command: ["uvicorn", "registry:app", "--host", "0.0.0.0", "--port", "8100"]
+    environment:
+      NURSECALL_URL: http://nursecall:8000
+      LAB_SYNC_KEY: demo_sync_key_change_me
+    depends_on:
+      nursecall:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/ready', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # 保守用の入口（VPN 装置に当たる教材の部品）。ホストからの接続を「院外から」とみなす
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      nursecall:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${LAB_PORT:-21960}:8080"
+
+# 問題（区画分離）：すべてのサービスが1つのネットワークにあり、どこからでも DB のポートへ届く
