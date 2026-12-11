@@ -13,7 +13,16 @@ for cmd in docker curl python3; do
 done
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+MAINT_TOUCHED=0
+cleanup() {
+  if [[ "${MAINT_TOUCHED:-0}" -eq 1 ]]; then
+    ./scripts/maint_window.sh close >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # 検査に使う目印は実行のたびに変える
 MARK="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
 
@@ -204,6 +213,7 @@ probe_all() {
 probe_all 403
 echo "PASS [2a]: default state: 6 path variants from outside -> 403 with no nurse-call content."
 
+MAINT_TOUCHED=1
 ./scripts/maint_window.sh _set 0.0.0.0/0 closed >/dev/null
 probe_all 403
 echo "PASS [2b]: source allowed but window closed (per-session connection) -> 403."
@@ -221,9 +231,16 @@ d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 if d.get("service") != "jusnity-nursecall-lab" or d.get("variant") != "hardened-solution":
     sys.exit(f"FAIL: opened gateway did not forward to nurse-call: {d}")
 PY
+maint_code="$(curl -sS -o "$TMP_DIR/open_maint.json" -w '%{http_code}' -m 5 "${BASE_URL}/maint/status")"
+[[ "$maint_code" == "401" ]] || fail "expected /maint/status through opened gateway = 401 (forwarded to nursecall), got ${maint_code}"
+ward_code="$(curl -sS -o "$TMP_DIR/open_ward.txt" -w '%{http_code}' -m 5 "${BASE_URL}/api/ward/board")"
+[[ "$ward_code" == "403" ]] || fail "expected /api/ward/board to remain 403 even while window is open, got ${ward_code}"
+sync_code="$(curl -sS -o "$TMP_DIR/open_sync.txt" -w '%{http_code}' -m 5 -H 'Content-Type: application/json' --data-binary '{"op":"remove","patient_id":"P-0001"}' "${BASE_URL}/internal/patient-sync")"
+[[ "$sync_code" == "403" ]] || fail "expected /internal/patient-sync to remain 403 even while window is open, got ${sync_code}"
 ./scripts/maint_window.sh close >/dev/null
+MAINT_TOUCHED=0
 probe_all 403
-echo "PASS [2d]: window open + allowed source reaches nurse-call (200); after close -> 403 again."
+echo "PASS [2d]: window open + allowed source forwards only /ready (200) and /maint/* (401), keeping /api/ward/* and /internal/* at 403; after close -> 403 again."
 
 python3 - "$(docker compose ps -q gateway)" "$(docker compose ps -q nursecall)" "$(docker compose ps -q registry)" "$(docker compose ps -q db)" "$PORT" <<'PY'
 import json, subprocess, sys
@@ -316,7 +333,10 @@ docker compose exec -T nursecall python3 - "$MAINT_PASS" <<'PY'
 import json, secrets, sys, urllib.error, urllib.request
 from nursecall import resolve_maint_password
 
-for weak in ("", "admin", "short-pass", "Password", "12345678"):
+for weak in (
+    "", "admin", "short-pass", "Password", "12345678",
+    "                ", "aaaaaaaaaaaaaaaa", "passwordpassword", "1234567890123456", "admin-1234567890",
+):
     pw, generated = resolve_maint_password(weak)
     if not generated or pw == weak or len(pw) < 16:
         sys.exit(f"FAIL: weak password {weak!r} was accepted")

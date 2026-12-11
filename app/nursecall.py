@@ -26,19 +26,39 @@ SYNC_KEY = os.environ.get("LAB_SYNC_KEY", "")
 MAINT_USER = "lab_maint_admin"
 SESSION_TTL = 900
 
-# 修正（管理ログイン）：短い・よく使われるパスワードは使わない。ロックアウトを入れる
+# 修正（管理ログイン）：短い・よく使われる・単純なパスワードは使わない。ロックアウトを入れる
 MIN_MAINT_PASSWORD_LEN = 16
-WEAK_PASSWORDS = {"admin", "password", "lab-admin", "nursecall", "12345678", "changeme"}
+MIN_MAINT_UNIQUE_CHARS = 6
+WEAK_PASSWORD_TOKENS = ("admin", "password", "lab-admin", "nursecall", "12345678", "changeme")
 LOCKOUT_THRESHOLD = 5
 LOCKOUT_SECONDS = 900
 GENERATED_PASSWORD_FILE = "/run/lab_maint/admin_password"
 
 
+def is_strong_maint_password(env_value: Optional[str]) -> bool:
+    """16文字以上（前後空白なし）・2種類以上の文字種と十分な多様性があり、単純な弱い語だけで構成されていないか判定する。"""
+    if not env_value or env_value != env_value.strip():
+        return False
+    if len(env_value) < MIN_MAINT_PASSWORD_LEN or len(set(env_value)) < MIN_MAINT_UNIQUE_CHARS:
+        return False
+    categories = sum([
+        any(c.islower() for c in env_value),
+        any(c.isupper() for c in env_value),
+        any(c.isdigit() for c in env_value),
+        any(not c.isalnum() for c in env_value),
+    ])
+    if categories < 2:
+        return False
+    lower = env_value.lower()
+    if any(lower.replace(tok, "").strip("-_0123456789 ") == "" for tok in WEAK_PASSWORD_TOKENS):
+        return False
+    return True
+
+
 def resolve_maint_password(env_value: Optional[str]) -> tuple[str, bool]:
     """(使うパスワード, 生成したか) を返す。短い・弱い値は使わずに長いものを生成する。"""
-    v = env_value or ""
-    if len(v) >= MIN_MAINT_PASSWORD_LEN and v.lower() not in WEAK_PASSWORDS:
-        return v, False
+    if is_strong_maint_password(env_value):
+        return env_value, False
     return secrets.token_urlsafe(24), True
 
 
