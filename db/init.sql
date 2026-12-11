@@ -3,18 +3,14 @@
 
 CREATE ROLE nc_app LOGIN PASSWORD 'nc_app_demo_pass';
 
--- 問題（データ最小化）：連携元から届いた患者基本情報を、入院の有無も項目も問わずそのまま保存する表
+-- 修正（データ最小化）：ナースコールの業務に要る項目だけを持つ（教材の仮定：入院中の患者の患者ID・表示名・病棟・ベッド）。
+-- 住所・電話番号・生年月日・性別の列は作らない。退院した患者の行は連携の remove で消す。
 CREATE TABLE nc_patients (
-    patient_id       text PRIMARY KEY,
-    full_name        text NOT NULL,
-    sex              text,
-    birth_date       date,
-    address          text,
-    phone            text,
-    admission_status text,
-    ward_code        text,
-    bed_code         text,
-    synced_at        timestamptz NOT NULL DEFAULT now()
+    patient_id   text PRIMARY KEY CHECK (patient_id ~ '^P-[0-9]{4}$'),
+    display_name text NOT NULL CHECK (char_length(display_name) BETWEEN 1 AND 64),
+    ward_code    text NOT NULL CHECK (ward_code ~ '^W[0-9]{1,2}$'),
+    bed_code     text NOT NULL UNIQUE CHECK (bed_code ~ '^W[0-9]{1,2}-[0-9]{3}[A-D]$'),
+    synced_at    timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE nc_calls (

@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 SERVICE = "jusnity-patient-registry-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 DB_PATH = "/tmp/lab_registry.sqlite3"
 NURSECALL_URL = os.environ.get("NURSECALL_URL", "http://nursecall:8000")
 SYNC_KEY = os.environ.get("LAB_SYNC_KEY", "")
@@ -71,10 +71,19 @@ def all_patients() -> list[dict]:
 
 
 def build_sync_message(patient: dict) -> Optional[dict]:
-    # 問題（データ最小化）：入院歴の有無にかかわらず、患者基本情報の全項目を送る
-    msg = {"op": "upsert"}
-    msg.update({k: patient.get(k) for k in FIELDS})
-    return msg
+    # 修正（データ最小化）：ナースコールの業務に要る範囲と項目だけを送る（教材の仮定）。
+    # 入院中でベッドが決まっている患者だけを、患者ID・表示名・病棟・ベッドの4項目で送る。
+    # それ以外（外来・退院・ベッド未定）は、ナースコール側に残っていれば消すよう remove だけを送る。
+    # 住所・電話番号・生年月日・性別は送らない。
+    if patient.get("admission_status") == "inpatient" and patient.get("ward_code") and patient.get("bed_code"):
+        return {
+            "op": "upsert",
+            "patient_id": patient["patient_id"],
+            "display_name": patient["full_name"],
+            "ward_code": patient["ward_code"],
+            "bed_code": patient["bed_code"],
+        }
+    return {"op": "remove", "patient_id": patient["patient_id"]}
 
 
 def push(msg: Optional[dict]) -> int:
@@ -96,7 +105,7 @@ def push(msg: Optional[dict]) -> int:
 
 
 def initial_sync() -> None:
-    # 起動時に全患者を一度送る（これまでの更新のたびの送信が積み重なった状態を表す）
+    # 起動時に全患者の連携の状態をそろえる（入院中は upsert、それ以外は remove）
     pending = all_patients()
     while pending:
         pending = [p for p in pending if push(build_sync_message(p)) not in (0, 200)]
